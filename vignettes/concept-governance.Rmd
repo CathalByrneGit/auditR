@@ -1,0 +1,162 @@
+---
+title: "Concept Governance: Sample → Judge → Drift → Resolve"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Concept Governance: Sample → Judge → Drift → Resolve}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse  = TRUE,
+  comment   = "#>",
+  eval      = FALSE
+)
+```
+
+## Overview
+
+This vignette walks through the complete `auditR` governance workflow:
+
+1. Create an audit context.
+2. Draw a sample of concept evaluations.
+3. Record reviewer judgments.
+4. Compute disagreement rates.
+5. Detect and resolve drift.
+6. Perform a governed lifecycle action.
+
+## Setup
+
+```{r setup-ctx}
+library(auditR)
+library(conceptR)
+library(duckdb)
+
+con     <- DBI::dbConnect(duckdb::duckdb(), "my-ontology.duckdb")
+bundle  <- ontologySpecR::read_bundle("aviation-demo.json")
+cpt_ctx <- conceptR::concept_context(bundle, con)
+ctx     <- audit_context(cpt_ctx, actor = "alice")
+```
+
+## Step 1 — Grant roles
+
+```{r rbac}
+adt_grant_role(ctx, "alice", "ontology_admin")
+adt_grant_role(ctx, "bob",   "auditor")
+```
+
+## Step 2 — Draw a sample
+
+`adt_sample()` evaluates the concept against all object instances and draws a
+random sample. `stratify = TRUE` ensures a balanced mix of TRUE and FALSE cases,
+which is important for estimating disagreement rates without bias.
+
+```{r sample}
+samples <- adt_sample(
+  ctx,
+  concept_id = "busy_airport",
+  scope      = "operations",
+  version    = 1L,
+  n          = 20L,
+  stratify   = TRUE
+)
+head(samples)
+```
+
+## Step 3 — Review pending samples
+
+Reviewers see the pending samples and supply their own verdicts.
+
+```{r pending}
+pending <- adt_pending_reviews(ctx, concept_id = "busy_airport", scope = "operations")
+pending
+```
+
+## Step 4 — Record judgments
+
+```{r judgments}
+# Alice reviews a batch
+judgments <- data.frame(
+  sample_id      = pending$sample_id,
+  reviewer_value = c(TRUE, TRUE, FALSE, TRUE, FALSE,
+                     FALSE, TRUE, TRUE, FALSE, TRUE,
+                     FALSE, FALSE, TRUE, TRUE, FALSE,
+                     TRUE, FALSE, TRUE, FALSE, TRUE),
+  stringsAsFactors = FALSE
+)
+
+results <- adt_record_judgments_batch(ctx, judgments)
+table(results$status)
+```
+
+## Step 5 — Compute the audit summary
+
+```{r summary}
+smry <- adt_summary(ctx, "busy_airport", "operations", window_days = 30L)
+cat(sprintf(
+  "Judged: %d | Agree: %d | Disagree: %d | Rate: %.1f%%\n",
+  smry$n_judged,
+  smry$n_agree,
+  smry$n_disagree,
+  smry$disagreement_rate * 100
+))
+```
+
+## Step 6 — Detect drift
+
+```{r detect-drift}
+drift_event <- adt_detect_drift(
+  ctx,
+  concept_id   = "busy_airport",
+  scope        = "operations",
+  version      = 1L,
+  threshold    = 0.15,
+  window_days  = 30L
+)
+
+if (!is.null(drift_event)) {
+  cat("Drift detected! Event ID:", drift_event$drift_id, "\n")
+} else {
+  cat("No drift detected.\n")
+}
+
+adt_drift_status(ctx)
+```
+
+## Step 7 — Resolve drift and activate a new version
+
+While drift is open, lifecycle actions are blocked:
+
+```{r blocked}
+# This will error
+tryCatch(
+  adt_activate(ctx, "busy_airport", "operations", version = 2L),
+  error = function(e) cat("Blocked:", conditionMessage(e), "\n")
+)
+```
+
+After resolving drift, activation proceeds:
+
+```{r resolve}
+adt_resolve_drift(
+  ctx,
+  drift_id         = drift_event$drift_id,
+  resolution_notes = "Updated threshold from 50k to 55k daily passengers after domain review."
+)
+
+# Now activation is allowed
+adt_activate(ctx, "busy_airport", "operations", version = 2L)
+```
+
+## Step 8 — Review the governance log
+
+```{r log}
+adt_get_log(ctx, concept_id = "busy_airport")
+```
+
+## Governance report
+
+```{r report}
+adt_governance_report(ctx)
+```

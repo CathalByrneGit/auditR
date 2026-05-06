@@ -1,0 +1,34 @@
+Package: auditR
+Title: Evidence-Based Governance, Audit, and Drift Detection
+Version: 0.1.0
+Authors@R:
+    person("auditR Authors", role = c("aut", "cre"),
+           email = "auditR@example.com")
+Description: Sampling-based audit of ontology concept definitions. Records human
+    reviewer judgments, computes disagreement rates, detects definition drift,
+    and enforces evidence-based governance policy. Provides RBAC for concept
+    lifecycle actions.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.0
+Depends:
+    R (>= 3.6)
+Imports:
+    ontologySpecR,
+    objectSetsR,
+    conceptR,
+    actionTypesR,
+    DBI,
+    dplyr,
+    rlang,
+    cli,
+    jsonlite
+Suggests:
+    duckdb,
+    RSQLite,
+    zoo,
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown
+VignetteBuilder: knitr

@@ -1,0 +1,112 @@
+---
+title: "Action Gates: Using adt_approval_gate() with actionTypesR"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Action Gates: Using adt_approval_gate() with actionTypesR}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", eval = FALSE)
+```
+
+## Overview
+
+`auditR` integrates with `actionTypesR` through an approval gate. An approval gate
+is a function that receives an `action_request` and returns one of:
+
+| Return value | Meaning |
+|---|---|
+| `"approved"` | Action may proceed immediately. |
+| `"denied"`   | Actor lacks the required role — action is rejected. |
+| `"pending"`  | Role check passed but audit evidence is insufficient (drift open). |
+
+## Creating the gate
+
+```{r gate-create}
+library(auditR)
+library(actionTypesR)
+
+# ctx is an AuditContext; actor is set at context creation time
+gate_fn <- adt_approval_gate(ctx)
+```
+
+## Registering the gate with actionTypesR
+
+```{r register}
+# Register for a specific action type
+register_approval_gate("discharge_patient", gate_fn)
+```
+
+## How the gate evaluates a request
+
+The gate function receives an `action_request` list. The `triggers` element, if
+present, is a list of concept references: each with `concept_id`, `scope`, and
+optionally `version`. The gate checks drift on each trigger before returning
+`"approved"`.
+
+```{r gate-request}
+action_request <- list(
+  action_type = "discharge_patient",
+  actor       = "alice",
+  triggers    = list(
+    list(concept_id = "ready_for_discharge", scope = "flow", version = 1L)
+  )
+)
+
+result <- gate_fn(action_request)
+cat("Gate result:", result, "\n")
+```
+
+## Scenarios
+
+### Admin, no drift → "approved"
+
+```{r approved}
+adt_grant_role(ctx, "alice", "ontology_admin")
+
+gate   <- adt_approval_gate(ctx)
+result <- gate(list(triggers = NULL))
+# "approved"
+```
+
+### Guest user → "denied"
+
+```{r denied}
+ctx_guest <- audit_context(ctx$concept_ctx, actor = "guest")
+# guest has no roles
+
+gate   <- adt_approval_gate(ctx_guest)
+result <- gate(list(triggers = NULL))
+# "denied"
+```
+
+### Approver with drift open → "pending"
+
+```{r pending}
+adt_grant_role(ctx, "alice", "approver")
+
+# Simulate drift
+adt_detect_drift(ctx, "ready_for_discharge", "flow",
+                 version = 1L, threshold = 0.0)
+
+gate   <- adt_approval_gate(ctx)
+result <- gate(list(
+  triggers = list(
+    list(concept_id = "ready_for_discharge", scope = "flow", version = 1L)
+  )
+))
+# "pending"
+```
+
+## Handling the "pending" state
+
+A `"pending"` result means the governance team must resolve the open drift event
+before the action can be approved. The workflow is:
+
+1. `adt_drift_status(ctx)` — see which concepts have open drift.
+2. Investigate the disagreements with `adt_summary()` and `adt_rolling_disagreement()`.
+3. Update the concept definition as needed.
+4. `adt_resolve_drift(ctx, drift_id, resolution_notes = "...")`.
+5. Re-submit the action request — the gate now returns `"approved"`.

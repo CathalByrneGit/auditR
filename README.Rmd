@@ -1,0 +1,119 @@
+---
+output: github_document
+---
+
+<!-- README.md is generated from README.Rmd. Please edit that file -->
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(
+  collapse  = TRUE,
+  comment   = "#>",
+  fig.path  = "man/figures/README-",
+  out.width = "100%",
+  eval      = FALSE
+)
+```
+
+# auditR
+
+**Evidence-based governance, audit sampling, and drift detection for ontology concept definitions.**
+
+`auditR` is the highest-level package in the ontology governance stack. It answers the question: *is this concept definition still measuring what we think it measures?* It does this by sampling concept evaluations, recording human reviewer judgments, computing disagreement rates, detecting definition drift, and enforcing governance policy based on audit evidence.
+
+`auditR` also owns **RBAC** (role-based access control) — not authentication, but authorisation: which roles may activate a concept, deprecate a version, approve an action, or read audit data.
+
+---
+
+## Stack position
+
+```
+ontologySpecR
+objectSetsR ──► conceptR ──► auditR
+actionTypesR ────────────────────┘
+```
+
+`auditR` wraps `conceptR` and gates every lifecycle action behind audit evidence.
+
+---
+
+## Installation
+
+```{r install}
+# Install from source (once the full stack is available):
+devtools::install_github("cathalbyrnegit/auditr")
+```
+
+---
+
+## Quick start
+
+```{r quickstart}
+library(auditR)
+
+# 1. Wrap a ConceptContext
+ctx <- audit_context(cpt_ctx, actor = "alice")
+
+# 2. Grant roles
+adt_grant_role(ctx, "alice", "ontology_admin")
+adt_grant_role(ctx, "bob",   "auditor")
+
+# 3. Draw an audit sample (stratified = balanced TRUE/FALSE)
+samples <- adt_sample(ctx, "busy_airport", "operations", n = 20L, stratify = TRUE)
+
+# 4. Record reviewer judgments
+adt_record_judgments_batch(ctx, judgments_df)
+
+# 5. Check the disagreement rate
+adt_summary(ctx, "busy_airport", "operations", window_days = 30)
+
+# 6. Detect drift
+event <- adt_detect_drift(ctx, "busy_airport", "operations", threshold = 0.15)
+
+# 7. Resolve drift after updating the definition
+adt_resolve_drift(ctx, event$drift_id, resolution_notes = "Raised threshold to 55k")
+
+# 8. Governed activation (checks RBAC + drift gate automatically)
+adt_activate(ctx, "busy_airport", "operations", version = 2L)
+```
+
+---
+
+## Core concepts
+
+### Disagreement
+
+When a human reviewer disagrees with the system evaluation for a sampled instance, that is a **disagreement event**. The disagreement rate is the fraction of sampled cases where system and reviewer differ.
+
+### Drift
+
+When the disagreement rate over a rolling window exceeds a configurable threshold **and** at least 5 judgments are present, the concept is **drifting**. A drift event is logged and subsequent governance actions are blocked until the drift is resolved.
+
+### Governance log
+
+Every lifecycle action is recorded with who approved it, when, and against what evidence (an audit summary snapshot at the time of approval).
+
+### RBAC
+
+Roles are simple strings. Policies map actions to required roles and are defined in code. Default policies:
+
+| Action           | Required roles (any of)                      |
+|------------------|----------------------------------------------|
+| `activate`       | `ontology_admin`, `concept_owner`            |
+| `deprecate`      | `ontology_admin`, `concept_owner`            |
+| `approve_action` | `ontology_admin`, `approver`                 |
+| `view_audit`     | `ontology_admin`, `auditor`, `concept_owner` |
+
+---
+
+## Design principles
+
+- **No global state.** Every function takes an explicit context object.
+- **Drift threshold is per-call.** Different teams may apply different thresholds.
+- **Policies are code-defined.** They live in version-controlled application code, not in database rows.
+- **`zoo` is optional.** Rolling windows use SQL window functions where the backend supports them.
+
+---
+
+## License
+
+MIT

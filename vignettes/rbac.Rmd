@@ -1,0 +1,105 @@
+---
+title: "RBAC: Setting Up Roles and Policies"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{RBAC: Setting Up Roles and Policies}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", eval = FALSE)
+```
+
+## Overview
+
+`auditR` provides lightweight RBAC. Authentication is the responsibility of the
+application layer — `auditR` trusts the `actor` string supplied to `audit_context()`
+and checks that actor's roles against per-action policies.
+
+## Built-in policies
+
+| Action           | Required roles (any of)                              |
+|------------------|------------------------------------------------------|
+| `activate`       | `ontology_admin`, `concept_owner`                    |
+| `deprecate`      | `ontology_admin`, `concept_owner`                    |
+| `approve_action` | `ontology_admin`, `approver`                         |
+| `view_audit`     | `ontology_admin`, `auditor`, `concept_owner`         |
+
+## Granting and revoking roles
+
+```{r roles}
+library(auditR)
+
+# ctx is an AuditContext — see concept-governance vignette for creation
+adt_grant_role(ctx, "alice", "ontology_admin")
+adt_grant_role(ctx, "bob",   "auditor")
+adt_grant_role(ctx, "carol", "concept_owner")
+
+# Check current roles
+adt_get_roles(ctx, "alice")
+#> [1] "ontology_admin"
+
+# Granting a duplicate role is safe and idempotent
+adt_grant_role(ctx, "alice", "ontology_admin")
+adt_get_roles(ctx, "alice")
+#> [1] "ontology_admin"
+
+# Revoke a role
+adt_revoke_role(ctx, "carol", "concept_owner")
+adt_get_roles(ctx, "carol")
+#> character(0)
+```
+
+## Checking policies
+
+`adt_check_policy()` throws an informative error if the actor is not permitted.
+
+```{r policy-check}
+# alice can activate
+adt_check_policy(ctx, "activate", "busy_airport", "operations")
+#> [1] TRUE
+
+# bob (auditor only) cannot activate
+tryCatch(
+  adt_check_policy(ctx, "activate", "busy_airport", "operations",
+                   actor_override = "bob"),
+  error = function(e) cat("Denied:", conditionMessage(e), "\n")
+)
+```
+
+## Overriding default policies
+
+Policies are stored in-memory on the context object. They can be customised
+per deployment without touching the database:
+
+```{r custom-policy}
+# Require a dedicated "release_manager" role for activation
+ctx <- adt_define_policy(ctx, "activate", required_roles = c("release_manager"))
+
+# Grant the new role to the appropriate principal
+adt_grant_role(ctx, "diana", "release_manager")
+
+# Diana can now activate
+ctx_diana <- audit_context(ctx$concept_ctx, actor = "diana")
+adt_check_policy(ctx_diana, "activate", "busy_airport", "operations")
+#> [1] TRUE
+```
+
+## The drift gate
+
+Even an actor with the correct role cannot activate or deprecate a concept
+when an open drift event exists. This is enforced automatically inside
+`adt_check_policy()` for `activate` and `deprecate` actions.
+
+```{r drift-gate}
+# Create drift artificially
+adt_detect_drift(ctx, "busy_airport", "operations", version = 1L,
+                 threshold = 0.0)   # threshold 0 always triggers
+
+# Policy check now fails even for admin
+tryCatch(
+  adt_check_policy(ctx, "activate", "busy_airport", "operations"),
+  error = function(e) cat("Blocked:", conditionMessage(e), "\n")
+)
+```
